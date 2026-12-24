@@ -59,7 +59,6 @@ func test_full_game_convergence() -> void:
 	_assert_converged(host, client, "after GAME_STARTED")
 
 	var iter := 0
-	var stalled := false
 	const MAX_ITERS := 3000
 	while host.state.phase != Phase.GAME_OVER and iter < MAX_ITERS:
 		iter += 1
@@ -69,9 +68,6 @@ func test_full_game_convergence() -> void:
 		match host.state.phase:
 			Phase.PLACE_TILE:
 				var rack: Array = host.state.players[pi].rack
-				if rack.is_empty():
-					check(false, "iter %d: current player's rack is unexpectedly empty — auto-play stalled" % iter)
-					break
 				# A tile may be permanently dead (merges two safe chains) or only
 				# temporarily blocked (would found an 8th chain) — both are
 				# illegal to place; only dead tiles are eligible for redraw.
@@ -89,14 +85,8 @@ func test_full_game_convergence() -> void:
 				elif dead_tile.x >= 0:
 					actor.send_action(Action.make_redraw_tile(pi, dead_tile))
 				else:
-					# Every rack tile is only temporarily blocked (would found an
-					# 8th chain) — a real rare edge case this project's engine
-					# doesn't yet have a rule for (rules.txt's discard-and-redraw
-					# clause isn't implemented). Bail out cleanly rather than
-					# spinning forever; this isn't a convergence failure.
-					print("STALL at iter %d: player %d's whole rack is temporarily unplayable." % [iter, pi])
-					stalled = true
-					break
+					# Nothing placeable: skip straight to buying.
+					actor.send_action(Action.make_skip_placement(pi))
 			Phase.FOUND_CHAIN:
 				var chain: int = host.state.available_chains()[0]
 				actor.send_action(Action.make_choose_found(pi, _pending_coord, chain))
@@ -126,8 +116,7 @@ func test_full_game_convergence() -> void:
 
 		_assert_converged(host, client, "iter %d (phase now %d)" % [iter, host.state.phase])
 
-	if not stalled:
-		check(host.state.phase == Phase.GAME_OVER, "game reached GAME_OVER within %d iterations" % MAX_ITERS)
+	check(host.state.phase == Phase.GAME_OVER, "game reached GAME_OVER within %d iterations" % MAX_ITERS)
 	if host.state.phase == Phase.GAME_OVER:
 		var total_cash := 0
 		for p in host.state.players:

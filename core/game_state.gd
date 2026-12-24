@@ -270,6 +270,21 @@ func classify_placement(col: int, row: int) -> Dictionary:
 			return {"kind": AcqEnums.PlacementKind.ILLEGAL_DEAD, "chains": nchains}
 		return {"kind": AcqEnums.PlacementKind.MERGE, "chains": nchains}
 
+## True if at least one tile in the player's rack can legally be placed now.
+func has_playable_tile(player: int) -> bool:
+	for tile in players[player].rack:
+		var kind: int = classify_placement(tile.x, tile.y).kind
+		if kind != AcqEnums.PlacementKind.ILLEGAL_DEAD and kind != AcqEnums.PlacementKind.ILLEGAL_TEMP:
+			return true
+	return false
+
+## A player holding nothing they can place (every tile dead or waiting on an
+## eighth chain, or an empty rack once the bag runs out) moves straight on to
+## buying stock instead of being stuck in PLACE_TILE.
+func can_skip_placement(player: int) -> bool:
+	return phase == AcqEnums.GamePhase.PLACE_TILE and player == current_player \
+		and not has_playable_tile(player)
+
 ## A tile in a rack is "permanently dead" if it could never be legally placed:
 ## it would merge two safe chains. (Temporarily-illegal tiles are NOT dead.)
 func is_dead_tile(col: int, row: int) -> bool:
@@ -556,8 +571,10 @@ func buy_stock(player: int, order: Dictionary) -> bool:
 		bank_shares[chain] -= count
 	return true
 
+## Never exceeds a full rack: a player who skipped placement (see
+## can_skip_placement) still holds every tile, so they draw nothing.
 func _draw_into_rack(p: PlayerState) -> void:
-	if not bag.is_empty():
+	if not bag.is_empty() and p.rack.size() < AcqEnums.RACK_SIZE:
 		p.rack.append(bag.pop_back())
 
 ## Draw a replacement tile for a player (end of their turn), if any remain.
@@ -588,7 +605,8 @@ func turn_order() -> Array:
 # ===========================================================================
 
 ## True if the current player is allowed to end the game: any chain has reached
-## END_GAME_SIZE, or every chain on the board is safe.
+## END_GAME_SIZE, every chain on the board is safe, or nobody can ever place
+## another tile (not in the printed rules, but the game could never end).
 func can_end_game() -> bool:
 	var active := available_active_chains()
 	if active.is_empty():
@@ -598,7 +616,23 @@ func can_end_game() -> bool:
 			return true
 	for ch in active:
 		if not is_safe(ch):
+			return is_deadlocked()
+	return true
+
+## True if no player can place a tile now and no future draw can change that.
+func is_deadlocked() -> bool:
+	for i in players.size():
+		if has_playable_tile(i):
 			return false
+		if bag.is_empty():
+			continue
+		# With tiles left in the bag, only a full rack with no dead tile to
+		# redraw is truly stuck.
+		if players[i].rack.size() < AcqEnums.RACK_SIZE:
+			return false
+		for tile in players[i].rack:
+			if is_dead_tile(tile.x, tile.y):
+				return false
 	return true
 
 func available_active_chains() -> Array:

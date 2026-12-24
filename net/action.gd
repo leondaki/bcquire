@@ -13,6 +13,7 @@ const CHOOSE_SURVIVOR := "choose_survivor"
 const DISPOSE_STOCK := "dispose_stock"
 const BUY_STOCK := "buy_stock"
 const REDRAW_TILE := "redraw_tile"
+const SKIP_PLACEMENT := "skip_placement"
 
 static func make_place_tile(player: int, coord: Vector2i) -> Dictionary:
 	return {"type": PLACE_TILE, "player": player, "payload": {"coord": coord}}
@@ -39,3 +40,6 @@ static func make_buy_stock(player: int, order: Dictionary, declare_end: bool) ->
 
 static func make_redraw_tile(player: int, tile: Vector2i) -> Dictionary:
 	return {"type": REDRAW_TILE, "player": player, "payload": {"tile": tile}}
+
+static func make_skip_placement(player: int) -> Dictionary:
+	return {"type": SKIP_PLACEMENT, "player": player, "payload": {}}

@@ -32,6 +32,7 @@ func setup(chain: int, count: int, price: int, theme_def: ThemeDef) -> void:
 	name_lbl.text = theme_def.chain_name(chain)
 	name_lbl.add_theme_color_override("font_color", col.lightened(0.4))
 	name_lbl.add_theme_font_size_override("font_size", 14)
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	box.add_child(name_lbl)
 
 	var price_lbl := Label.new()
