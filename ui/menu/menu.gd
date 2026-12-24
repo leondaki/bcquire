@@ -16,99 +16,98 @@ func _ready() -> void:
 	_build_layout()
 
 func _build_layout() -> void:
-	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	add_child(center)
+	UiStyle.apply_screen_scale(get_window())
+	var t: ThemeDef = load("res://theme/default_theme.tres")
+	theme = UiStyle.make_theme(t)
 
-	var panel := PanelContainer.new()
-	center.add_child(panel)
+	var bg := ColorRect.new()
+	bg.color = t.color_background
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(bg)
+
+	# Scrolls when the screen is too short, such as a phone on its side.
+	var scroll := ScrollContainer.new()
+	scroll.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	add_child(scroll)
+	var center := CenterContainer.new()
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var margin := MarginContainer.new()
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	margin.add_theme_constant_override("margin_top", 16)
+	scroll.add_child(margin)
+	margin.add_child(center)
 
 	var root := VBoxContainer.new()
-	root.custom_minimum_size = Vector2(360, 0)
-	root.add_theme_constant_override("separation", 10)
-	panel.add_child(root)
+	root.custom_minimum_size = Vector2(336, 0)
+	root.add_theme_constant_override("separation", 14)
+	center.add_child(root)
 
-	var title := Label.new()
-	title.text = "ACQUIRE"
-	title.add_theme_font_size_override("font_size", 28)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	root.add_child(title)
+	var logo := UiStyle.make_logo(t, 44)
+	logo.alignment = BoxContainer.ALIGNMENT_CENTER
+	root.add_child(logo)
 
-	var name_lbl := Label.new()
-	name_lbl.text = "Your name"
-	root.add_child(name_lbl)
-	_name_edit = LineEdit.new()
-	_name_edit.text = "Player 1"
-	root.add_child(_name_edit)
+	_name_edit = _field("Player 1", "Your name")
+	var who := _section(root, t, "Your name")
+	who.add_child(_name_edit)
 
-	root.add_child(HSeparator.new())
+	var online := _section(root, t, "Play online")
+	var host_online := _button("Host Online Game", _on_host_online_pressed)
+	UiStyle.make_primary(host_online, t)
+	online.add_child(host_online)
+	_join_code_edit = _field("", "Join code")
+	online.add_child(_row([_join_code_edit, _button("Join", _on_join_online_pressed)]))
 
-	var hotseat_btn := Button.new()
-	hotseat_btn.text = "Play Hotseat (offline, one device)"
-	hotseat_btn.pressed.connect(_on_hotseat_pressed)
-	root.add_child(hotseat_btn)
+	var local := _section(root, t, "Same device")
+	local.add_child(_button("Play Hotseat", _on_hotseat_pressed))
 
-	root.add_child(HSeparator.new())
-
-	var host_row := HBoxContainer.new()
-	host_row.add_theme_constant_override("separation", 8)
-	var host_lbl := Label.new()
-	host_lbl.text = "Port"
-	host_row.add_child(host_lbl)
-	_host_port_edit = LineEdit.new()
-	_host_port_edit.text = "8910"
-	_host_port_edit.custom_minimum_size = Vector2(70, 0)
-	host_row.add_child(_host_port_edit)
-	var host_btn := Button.new()
-	host_btn.text = "Host Game"
-	host_btn.pressed.connect(_on_host_pressed)
-	host_row.add_child(host_btn)
-	root.add_child(host_row)
-
-	var join_row := HBoxContainer.new()
-	join_row.add_theme_constant_override("separation", 8)
-	_join_addr_edit = LineEdit.new()
-	_join_addr_edit.text = "127.0.0.1"
-	_join_addr_edit.custom_minimum_size = Vector2(120, 0)
-	_join_addr_edit.tooltip_text = "Host address"
-	join_row.add_child(_join_addr_edit)
-	_join_port_edit = LineEdit.new()
-	_join_port_edit.text = "8910"
-	_join_port_edit.custom_minimum_size = Vector2(70, 0)
-	_join_port_edit.tooltip_text = "Host port"
-	join_row.add_child(_join_port_edit)
-	var join_btn := Button.new()
-	join_btn.text = "Join Game"
-	join_btn.pressed.connect(_on_join_pressed)
-	join_row.add_child(join_btn)
-	root.add_child(join_row)
-
-	root.add_child(HSeparator.new())
-
-	var online_lbl := Label.new()
-	online_lbl.text = "Play online (different networks)"
-	root.add_child(online_lbl)
-
-	var host_online_btn := Button.new()
-	host_online_btn.text = "Host Online Game"
-	host_online_btn.pressed.connect(_on_host_online_pressed)
-	root.add_child(host_online_btn)
-
-	var join_online_row := HBoxContainer.new()
-	join_online_row.add_theme_constant_override("separation", 8)
-	_join_code_edit = LineEdit.new()
-	_join_code_edit.placeholder_text = "Join code"
-	_join_code_edit.custom_minimum_size = Vector2(100, 0)
-	join_online_row.add_child(_join_code_edit)
-	var join_online_btn := Button.new()
-	join_online_btn.text = "Join Online Game"
-	join_online_btn.pressed.connect(_on_join_online_pressed)
-	join_online_row.add_child(join_online_btn)
-	root.add_child(join_online_row)
+	var lan := _section(root, t, "Same network")
+	_host_port_edit = _field("8910", "Port")
+	var port_lbl := Label.new()
+	port_lbl.text = "Port"
+	lan.add_child(_row([port_lbl, _host_port_edit, _button("Host", _on_host_pressed)]))
+	_join_addr_edit = _field("127.0.0.1", "Host address")
+	_join_port_edit = _field("8910", "Port")
+	_join_port_edit.size_flags_stretch_ratio = 0.5
+	lan.add_child(_row([_join_addr_edit, _join_port_edit, _button("Join", _on_join_pressed)]))
 
 	_status_lbl = Label.new()
-	_status_lbl.text = ""
 	root.add_child(_status_lbl)
+
+## A titled panel; returns the box its controls go into.
+func _section(parent: Control, t: ThemeDef, title: String) -> VBoxContainer:
+	var panel := PanelContainer.new()
+	panel.mouse_filter = Control.MOUSE_FILTER_PASS   # let a finger drag scroll
+	parent.add_child(panel)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	panel.add_child(v)
+	v.add_child(UiStyle.section_label(title, t))
+	return v
+
+func _field(text: String, hint: String) -> LineEdit:
+	var e := LineEdit.new()
+	e.text = text
+	e.placeholder_text = hint
+	e.tooltip_text = hint
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return e
+
+func _button(text: String, on_press: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(72, 40)
+	b.pressed.connect(on_press)
+	return b
+
+func _row(controls: Array) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	for c in controls:
+		row.add_child(c)
+	return row
 
 func _player_name() -> String:
 	return _name_edit.text if not _name_edit.text.is_empty() else "Player 1"

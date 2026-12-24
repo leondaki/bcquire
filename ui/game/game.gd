@@ -46,8 +46,24 @@ var _cells := {}                 # Vector2i -> BoardCell
 var _header_lbl: Label
 var _phase_lbl: Label
 var _rack_box: HFlowContainer
-var _stock_box: HFlowContainer
-var _chains_grid: GridContainer  # bottom-left chains table
+var _chains_grid: GridContainer  # every chain: size, price, bank and own shares
+var _own_badges := {}            # chain -> its "you own" badge in _chains_grid
+var _players_box: HFlowContainer  # top bar: everyone in turn order
+var _board_area: Control         # the space _board_grid is scaled to fit
+var _side_scroll: ScrollContainer
+var _main_vbox: VBoxContainer
+var _content_row: BoxContainer   # side by side when wide, stacked when portrait
+var _left: VBoxContainer
+var _side: VBoxContainer
+var _logo: Control
+var _hand_box: VBoxContainer     # name, cash and tiles
+var _hand_label: Label
+var _chains_box: Control
+var _price_box: PanelContainer
+var _footer: BoxContainer
+var _portrait := false
+var _compact := false            # portrait, or too short for the full desktop layout
+var _selected_coord := Vector2i(-1, -1)  # tile picked by tapping, not yet placed
 var _action_box: VBoxContainer
 var _msg_lbl: Label
 
@@ -90,7 +106,7 @@ var _fx_layer: Control              # transient animated visuals render here, ab
 var _is_networked := false
 var _lobby_peers: Array[int] = []         # remote peer ids, host-side, join order
 var _lobby_peer_names: Dictionary = {}    # host-side: peer id -> name announced via send_hello
-var _dev_row: HBoxContainer
+var _dev_row: HFlowContainer
 var _net_status_lbl: Label
 var _start_net_btn: Button
 
@@ -167,8 +183,10 @@ func _build_layout() -> void:
 	if _ui_root:
 		_ui_root.free()
 		_cells.clear()
+		_own_badges.clear()
 	_ui_root = Control.new()
 	_ui_root.name = "UiRoot"
+	_ui_root.theme = UiStyle.make_theme(_theme)
 	_ui_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_ui_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_ui_root)
@@ -178,114 +196,99 @@ func _build_layout() -> void:
 	_ui_root.add_child(bg)
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	# Guard against the window being resized so small that controls overlap
-	# unusably — everything below this size scrolls instead of squashing.
-	get_window().min_size = Vector2i(1000, 620)
+	UiStyle.apply_screen_scale(get_window())
 
-	# Top-level vertical stack: a row of (board | sidebar) that takes all
-	# available space, plus a slim footer pinned at the very bottom of the
-	# window. The footer is a DIRECT sibling here — never inside a scroll
-	# container — so the test buttons stay visible no matter how much the
-	# board/sidebar content overflows and has to scroll.
-	var main_vbox := VBoxContainer.new()
-	_ui_root.add_child(main_vbox)
-	main_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	main_vbox.offset_left = 14
-	main_vbox.offset_top = 10
-	main_vbox.offset_right = -14
-	main_vbox.offset_bottom = -10
-	main_vbox.add_theme_constant_override("separation", 8)
+	# Sections are built once here; _arrange() decides where each one goes for
+	# the current window shape.
+	_main_vbox = VBoxContainer.new()
+	_ui_root.add_child(_main_vbox)
+	_main_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_main_vbox.add_theme_constant_override("separation", 10)
 
-	var content_row := HBoxContainer.new()
-	content_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content_row.add_theme_constant_override("separation", 14)
-	main_vbox.add_child(content_row)
+	# --- Top bar: logo + players in turn order ---
+	var top := HBoxContainer.new()
+	_logo = UiStyle.make_logo(_theme, 30)
+	top.add_child(_logo)
+	_players_box = HFlowContainer.new()
+	_players_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_players_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	top.add_child(_players_box)
+	_main_vbox.add_child(top)
 
-	# --- Left column (scrollable): title, board, message, chains + prices ---
-	var left_scroll := ScrollContainer.new()
-	left_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	left_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	content_row.add_child(left_scroll)
+	_content_row = BoxContainer.new()
+	_content_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_main_vbox.add_child(_content_row)
 
-	var left := VBoxContainer.new()
-	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_scroll.add_child(left)
+	# --- Board (scaled to fit) and message ---
+	_left = VBoxContainer.new()
+	_left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_left.add_theme_constant_override("separation", 8)
+	_content_row.add_child(_left)
 
-	var title := Label.new()
-	title.text = "ACQUIRE"
-	title.add_theme_font_size_override("font_size", 28)
-	title.add_theme_color_override("font_color", _theme.color_label)
-	left.add_child(title)
-
+	# A plain Control, not a Container: it must not take the grid's size as its
+	# own minimum, or the board could grow with the window but never shrink.
+	_board_area = Control.new()
+	_board_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_left.add_child(_board_area)
 	_board_grid = GridContainer.new()
 	_board_grid.columns = _theme.board_width
-	_board_grid.add_theme_constant_override("h_separation", 3)
-	_board_grid.add_theme_constant_override("v_separation", 3)
-	left.add_child(_board_grid)
+	_board_grid.add_theme_constant_override("h_separation", BOARD_GAP)
+	_board_grid.add_theme_constant_override("v_separation", BOARD_GAP)
+	_board_area.add_child(_board_grid)
 	for r in _theme.board_height:
 		for c in _theme.board_width:
 			var cellnode := BoardCell.new()
 			_board_grid.add_child(cellnode)
 			cellnode.setup(c, r, _theme, self)
 			_cells[Vector2i(c, r)] = cellnode
+	_board_area.resized.connect(_fit_board)
 
 	_msg_lbl = Label.new()
-	_msg_lbl.add_theme_color_override("font_color", _theme.color_placed)
+	_msg_lbl.add_theme_color_override("font_color", _theme.color_placed.lightened(0.2))
 	_msg_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	left.add_child(_msg_lbl)
+	_left.add_child(_msg_lbl)
 
-	# Bottom-left: chains table (left half) + always-visible price chart (right half).
-	var bottom := HBoxContainer.new()
-	bottom.add_theme_constant_override("separation", 12)
-	var chains_box := _build_chains_table_box()
-	chains_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom.add_child(chains_box)
-	var price_box := _build_price_chart_box()
-	price_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bottom.add_child(price_box)
-	left.add_child(bottom)
+	# --- Side column: scrolls when it doesn't fit ---
+	_side_scroll = ScrollContainer.new()
+	_side_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_content_row.add_child(_side_scroll)
+	_side = VBoxContainer.new()
+	_side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_side.add_theme_constant_override("separation", 8)
+	_side_scroll.add_child(_side)
 
-	# --- Right column (scrollable): sidebar ---
-	var right_scroll := ScrollContainer.new()
-	right_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	right_scroll.custom_minimum_size = Vector2(424, 0)
-	content_row.add_child(right_scroll)
-
-	var side := VBoxContainer.new()
-	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	side.custom_minimum_size = Vector2(396, 0)
-	side.add_theme_constant_override("separation", 8)
-	right_scroll.add_child(side)
-
+	_hand_box = VBoxContainer.new()
 	_header_lbl = Label.new()
 	_header_lbl.add_theme_font_size_override("font_size", 22)
-	side.add_child(_header_lbl)
+	_hand_box.add_child(_header_lbl)
+	_hand_label = UiStyle.section_label("Your Tiles", _theme)
+	_hand_box.add_child(_hand_label)
+	_rack_box = HFlowContainer.new()
+	_hand_box.add_child(_rack_box)
+	_side.add_child(_hand_box)
 
 	_phase_lbl = Label.new()
 	_phase_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_phase_lbl.add_theme_color_override("font_color", _theme.color_label.darkened(0.15))
-	side.add_child(_phase_lbl)
+	_phase_lbl.add_theme_color_override("font_color", UiStyle.muted(_theme))
+	_side.add_child(_phase_lbl)
 
-	side.add_child(_section_label("Your Tiles"))
-	_rack_box = HFlowContainer.new()
-	side.add_child(_rack_box)
-
-	side.add_child(_section_label("Your %s" % _theme.term_stock))
-	_stock_box = HFlowContainer.new()
-	side.add_child(_stock_box)
-
-	side.add_child(_section_label("Actions"))
 	_action_box = VBoxContainer.new()
-	_action_box.add_theme_constant_override("separation", 6)
-	side.add_child(_action_box)
+	_action_box.add_theme_constant_override("separation", 8)
+	_side.add_child(_action_box)
 
-	# --- Footer (pinned, always visible — never inside a scroll container) ---
-	main_vbox.add_child(_build_test_footer())
+	_chains_box = _build_chains_table_box()
+	_side.add_child(_chains_box)
+	_price_box = PanelContainer.new()
+	_side.add_child(_price_box)
+	_footer = _build_footer()
+	_side.add_child(_footer)
+
+	_ui_root.resized.connect(_arrange)
+	_arrange()
 
 	# --- FX overlay (Stage 2): transient animated visuals (tile/stock slides,
 	# merge flashes) render here, above everything else since it's the last
-	# child of _ui_root. Lives outside both ScrollContainers so a tween on its
+	# child of _ui_root. Lives outside the ScrollContainer so a tween on its
 	# children's global_position isn't distorted by scrolling.
 	_fx_layer = Control.new()
 	_fx_layer.name = "FxLayer"
@@ -293,141 +296,198 @@ func _build_layout() -> void:
 	_fx_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_ui_root.add_child(_fx_layer)
 
+const BOARD_GAP := 3
+const MIN_CELL := 20
+const MAX_CELL := 96
+
+## Scales every square to the largest size that fits the space the window
+## leaves for the board, and centres the board in it.
+func _fit_board() -> void:
+	var cols := _theme.board_width
+	var rows := _theme.board_height
+	var fit := minf((_board_area.size.x - BOARD_GAP * (cols - 1)) / cols,
+		(_board_area.size.y - BOARD_GAP * (rows - 1)) / rows)
+	var px := clampi(int(fit), MIN_CELL, MAX_CELL)
+	for cellnode in _cells.values():
+		cellnode.set_cell_size(px)
+	var board := Vector2(cols * px + BOARD_GAP * (cols - 1), rows * px + BOARD_GAP * (rows - 1))
+	_board_grid.size = board
+	_board_grid.position = ((_board_area.size - board) / 2.0).max(Vector2.ZERO).floor()
+
+## Fits the sections to the window. Three shapes:
+##   wide      board, message and price chart left; everything else right
+##   short     (phone on its side) as wide, but chart and footer scroll
+##   portrait  board and hand pinned on top, everything else scrolls below
+## Nodes are moved rather than rebuilt, so live text (lobby status, join code)
+## survives rotating a phone in the middle of a game.
+func _arrange() -> void:
+	var area := _ui_root.size
+	if area.x <= 0 or area.y <= 0:
+		return
+	var was_compact := _compact
+	_portrait = area.x < area.y or (area.x < 760 and area.x < area.y * 1.4)
+	_compact = _portrait or area.y < 600
+
+	var margin := 8 if _compact else 14
+	var insets := UiStyle.safe_insets(get_window())
+	_main_vbox.offset_left = maxf(margin, insets.position.x)
+	_main_vbox.offset_top = maxf(margin, insets.position.y)
+	_main_vbox.offset_right = -maxf(margin, insets.size.x)
+	_main_vbox.offset_bottom = -maxf(margin, insets.size.y)
+	var inner_w := area.x + _main_vbox.offset_right - _main_vbox.offset_left
+
+	if was_compact != _compact or _price_box.get_child_count() == 0:
+		_fill_price_chart()
+	_logo.visible = not _compact
+	_hand_label.visible = not _compact
+	_players_box.alignment = FlowContainer.ALIGNMENT_BEGIN if _compact else FlowContainer.ALIGNMENT_END
+	_content_row.vertical = _portrait
+	_content_row.add_theme_constant_override("separation", 8 if _compact else 14)
+	_footer.vertical = _compact
+
+	# In portrait the hand stays pinned next to the board so a tile can always
+	# be dragged across, however far the rest is scrolled.
+	_move_section(_hand_box, _left if _portrait else _side, -1 if _portrait else 0)
+	_move_section(_price_box, _side if _compact else _left, -1)
+	_move_section(_footer, _side if _compact else _main_vbox, -1)
+	# On a small screen the controls come before the reference table.
+	_move_section(_chains_box, _side, _action_box.get_index() + 1 if _compact else 1)
+
+	if _portrait:
+		var cols := _theme.board_width
+		var rows := _theme.board_height
+		var cell := (inner_w - BOARD_GAP * (cols - 1)) / cols
+		_board_area.custom_minimum_size.y = minf(cell * rows + BOARD_GAP * (rows - 1), area.y * 0.45)
+		_left.size_flags_vertical = Control.SIZE_FILL
+		_side_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		_side_scroll.custom_minimum_size.x = 0
+	else:
+		_board_area.custom_minimum_size.y = 0
+		_left.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		_side_scroll.size_flags_vertical = Control.SIZE_FILL
+		_side_scroll.custom_minimum_size.x = clampf(area.x * 0.42, 330, 620)
+
+	if was_compact != _compact and state != null and not _animating:
+		_refresh_all()   # hand tiles and buy cards are sized for the layout
+
+func _move_section(node: Control, parent: Node, index: int) -> void:
+	if node.get_parent() != parent:
+		node.reparent(parent, false)
+	parent.move_child(node, index)
+
 func _build_chains_table_box() -> PanelContainer:
 	var box := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = _theme.color_empty.darkened(0.2)
-	sb.border_color = _theme.color_placed
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(10)
-	box.add_theme_stylebox_override("panel", sb)
-
-	var v := VBoxContainer.new()
-	box.add_child(v)
-	var head := Label.new()
-	head.text = "CHAINS ON THE BOARD"
-	head.add_theme_font_size_override("font_size", 13)
-	head.add_theme_color_override("font_color", _theme.color_placed)
-	v.add_child(head)
-
 	_chains_grid = GridContainer.new()
-	_chains_grid.columns = 4
-	_chains_grid.add_theme_constant_override("h_separation", 16)
-	_chains_grid.add_theme_constant_override("v_separation", 5)
-	v.add_child(_chains_grid)
+	_chains_grid.columns = 5
+	_chains_grid.add_theme_constant_override("v_separation", 4)
+	box.add_child(_chains_grid)
 	return box
 
-## A static reference card showing the Acquire stock price chart (price per share
-## for each chain-size bracket, by price tier). Built once — prices never change.
-func _build_price_chart_box() -> PanelContainer:
-	var box := PanelContainer.new()
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = _theme.color_empty.darkened(0.2)
-	sb.border_color = _theme.color_placed
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(6)
-	sb.set_content_margin_all(10)
-	box.add_theme_stylebox_override("panel", sb)
-
+## A static reference card: price per share for each chain size, one row per
+## price tier. A tier's chains are shown as colour swatches because themed
+## names can be too long. Only refilled when the layout changes size class.
+func _fill_price_chart() -> void:
+	_clear(_price_box)
 	var v := VBoxContainer.new()
-	box.add_child(v)
-	var head := Label.new()
-	head.text = "STOCK PRICE CHART  (%s per %s)" % [_theme.currency_symbol, _theme.term_stock.to_lower()]
-	head.add_theme_font_size_override("font_size", 13)
-	head.add_theme_color_override("font_color", _theme.color_placed)
+	_price_box.add_child(v)
+
+	var head := HBoxContainer.new()
+	var title := UiStyle.section_label("%s price" % _theme.term_stock if _compact \
+		else "%s price by size" % _theme.term_stock, _theme)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+	head.add_child(_table_head("Majority 10×, minority 5×" if _compact \
+		else "Majority bonus 10 × price, minority 5 ×"))
 	v.add_child(head)
 
+	var brackets := [
+		["2", 2], ["3", 3], ["4", 4], ["5", 5], ["6–10", 6],
+		["11–20", 11], ["21–30", 21], ["31–40", 31], ["41+", 41],
+	]
 	var grid := GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 14)
-	grid.add_theme_constant_override("v_separation", 3)
+	grid.columns = brackets.size() + 1
+	grid.add_theme_constant_override("h_separation", 3 if _compact else 6)
+	grid.add_theme_constant_override("v_separation", 2)
 	v.add_child(grid)
 
-	# Header: "Size" + one column per price tier, labelled with that tier's chains.
-	grid.add_child(_table_head("Size"))
-	var tier_chains := [
+	grid.add_child(_table_head(""))
+	for b in brackets:
+		grid.add_child(_chart_cell(b[0], UiStyle.muted(_theme)))
+	var tiers := [
 		[Chain.TOWER, Chain.LUXOR],
 		[Chain.AMERICAN, Chain.WORLDWIDE, Chain.FESTIVAL],
 		[Chain.IMPERIAL, Chain.CONTINENTAL],
 	]
-	for reps in tier_chains:
-		var names: Array = []
-		for ch in reps:
-			names.append(_theme.chain_name(ch))
-		var h := Label.new()
-		h.text = "\n".join(names)
-		h.add_theme_font_size_override("font_size", 10)
-		h.add_theme_color_override("font_color", _theme.chain_color(reps[0]).lightened(0.25))
-		grid.add_child(h)
+	for tier in tiers:
+		var swatches := HBoxContainer.new()
+		swatches.add_theme_constant_override("separation", 2)
+		for ch in tier:
+			var sw := _swatch(ch, 10 if _compact else 14)
+			sw.tooltip_text = _theme.chain_name(ch)
+			swatches.add_child(sw)
+		grid.add_child(swatches)
+		for b in brackets:
+			var price := StockMarket.price(tier[0], b[1])
+			grid.add_child(_chart_cell(str(price) if _compact else _money(price), _theme.color_label))
 
-	# Rows: one per size bracket; price computed from a representative chain.
-	var rep_for_tier := [Chain.TOWER, Chain.AMERICAN, Chain.IMPERIAL]
-	var rows := [
-		["2", 2], ["3", 3], ["4", 4], ["5", 5], ["6–10", 6],
-		["11–20", 11], ["21–30", 21], ["31–40", 31], ["41+", 41],
-	]
-	for row in rows:
-		var label := Label.new()
-		label.text = str(row[0])
-		label.add_theme_font_size_override("font_size", 11)
-		label.add_theme_color_override("font_color", _theme.color_lone_tile)
-		grid.add_child(label)
-		for rep in rep_for_tier:
-			var pl := Label.new()
-			pl.text = "%s%d" % [_theme.currency_symbol, StockMarket.price(rep, int(row[1]))]
-			pl.add_theme_font_size_override("font_size", 11)
-			pl.add_theme_color_override("font_color", _theme.color_label)
-			grid.add_child(pl)
+func _chart_cell(text: String, color: Color) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.add_theme_font_size_override("font_size", 10 if _compact else 12)
+	l.add_theme_color_override("font_color", color)
+	return l
 
-	var note := Label.new()
-	note.text = "Majority bonus = 10 × price     Minority = 5 × price"
-	note.add_theme_font_size_override("font_size", 10)
-	note.add_theme_color_override("font_color", _theme.color_lone_tile)
-	v.add_child(note)
-	return box
+func _swatch(chain: int, px := 14) -> Panel:
+	var p := Panel.new()
+	p.custom_minimum_size = Vector2(px, px)
+	p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = _theme.chain_color(chain)
+	sb.set_corner_radius_all(3)
+	p.add_theme_stylebox_override("panel", sb)
+	return p
 
-func _build_test_footer() -> VBoxContainer:
-	var footer := VBoxContainer.new()
-	footer.add_theme_constant_override("separation", 6)
+func _money(amount: int) -> String:
+	return "%s%d" % [_theme.currency_symbol, amount]
 
-	_dev_row = HBoxContainer.new()
-	_dev_row.alignment = BoxContainer.ALIGNMENT_END
-	_dev_row.add_theme_constant_override("separation", 8)
-	var gen := _bordered_button("Generate Mid-Game")
-	gen.pressed.connect(_generate_midgame)
-	_dev_row.add_child(gen)
-	var gen2 := _bordered_button("Generate Near-Endgame")
-	gen2.pressed.connect(_generate_near_endgame)
-	_dev_row.add_child(gen2)
-	var reset := _bordered_button("Reset (Empty)")
-	reset.pressed.connect(_start_new_game)
-	_dev_row.add_child(reset)
+## Network status, test tools and the theme switch: one row on a wide window,
+## stacked on a compact one.
+func _build_footer() -> BoxContainer:
+	var footer := BoxContainer.new()
+	footer.add_theme_constant_override("separation", 8)
+	var status := _build_network_status_row()
+	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	status.size_flags_stretch_ratio = 0.6
+	footer.add_child(status)
+
+	_dev_row = HFlowContainer.new()
+	_dev_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_dev_row.alignment = FlowContainer.ALIGNMENT_END
+	_dev_row.add_theme_constant_override("h_separation", 8)
+	for tool in [["Generate Mid-Game", _generate_midgame],
+			["Generate Near-Endgame", _generate_near_endgame],
+			["Reset (Empty)", _start_new_game]]:
+		var b := _small_button(tool[0])
+		b.pressed.connect(tool[1])
+		_dev_row.add_child(b)
 	footer.add_child(_dev_row)
-
-	footer.add_child(_build_theme_row())
-	footer.add_child(_build_network_status_row())
+	footer.add_child(_build_theme_button())
 	return footer
 
-## Cosmetic-only theme switcher. Always visible (unlike the dev-tools row,
-## which hides once a remote peer has joined) since swapping ThemeDef never
-## touches GameState — every connected peer can flip their own local skin
-## independently without desyncing anyone.
-func _build_theme_row() -> HBoxContainer:
-	var row := HBoxContainer.new()
-	row.alignment = BoxContainer.ALIGNMENT_END
-	row.add_theme_constant_override("separation", 8)
+func _small_button(text: String) -> Button:
+	var b := _bordered_button(text)
+	b.add_theme_font_size_override("font_size", 12)
+	return b
 
-	var lbl := Label.new()
-	lbl.text = "Theme: %s" % THEME_DISPLAY_NAMES[_theme_key]
-	lbl.add_theme_color_override("font_color", _theme.color_lone_tile)
-	row.add_child(lbl)
-
-	_theme_toggle_btn = _bordered_button(_theme_toggle_label())
+## Cosmetic-only theme switcher. Always visible (unlike the test tools, which
+## hide once networked) since swapping ThemeDef never touches GameState.
+func _build_theme_button() -> Button:
+	_theme_toggle_btn = _small_button(_theme_toggle_label())
 	_theme_toggle_btn.pressed.connect(_on_theme_toggle_pressed)
-	row.add_child(_theme_toggle_btn)
 	_sync_theme_toggle_enabled()
-	return row
+	return _theme_toggle_btn
 
 func _theme_toggle_label() -> String:
 	var other_key := "default" if _theme_key == "fantasy" else "fantasy"
@@ -491,15 +551,18 @@ func _build_network_status_row() -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 
-	_start_net_btn = _bordered_button("Start Networked Game")
+	_start_net_btn = _small_button("Start Networked Game")
+	UiStyle.make_primary(_start_net_btn, _theme)
 	_start_net_btn.disabled = true
 	_start_net_btn.visible = false
 	_start_net_btn.pressed.connect(_on_start_networked_game_pressed)
 	row.add_child(_start_net_btn)
 
 	_net_status_lbl = Label.new()
-	_net_status_lbl.text = "Not networked — playing solo/hotseat."
-	_net_status_lbl.add_theme_color_override("font_color", _theme.color_lone_tile)
+	_net_status_lbl.text = "Hotseat game"
+	_net_status_lbl.add_theme_color_override("font_color", UiStyle.muted(_theme))
+	_net_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_net_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	row.add_child(_net_status_lbl)
 
 	# Stays visible for the whole lobby (unlike _net_status_lbl, which
@@ -706,13 +769,6 @@ func _on_start_networked_game_pressed() -> void:
 func _dev_tools_visible() -> bool:
 	return not _is_networked
 
-func _section_label(text: String) -> Label:
-	var l := Label.new()
-	l.text = text.to_upper()
-	l.add_theme_font_size_override("font_size", 13)
-	l.add_theme_color_override("font_color", _theme.color_placed)
-	return l
-
 
 # ===========================================================================
 #  Game lifecycle
@@ -873,6 +929,9 @@ func _apply_event_ui(event: Dictionary) -> void:
 		Event.TILE_REDRAWN:
 			_msg("Redrew dead tile %s." % AcqEnums.tile_label(p.tile.x, p.tile.y))
 			_refresh_all()
+		Event.PLACEMENT_SKIPPED:
+			_msg("%s has no tile to place." % state.players[p.player].pname)
+			_refresh_all()
 		Event.GAME_OVER:
 			_final_scores = p.final_scores
 			_refresh_all()
@@ -947,18 +1006,17 @@ func _animate_tile_placed(event: Dictionary) -> void:
 		await _animate_chain_color_fade([dst], event.payload.chain)
 
 ## Slides a duplicate-styled card from the buy-stepper card the player just
-## used into the stock sidebar. The new StockCard doesn't exist yet (that's
-## built by _refresh_all() after this animation finishes), so the whole
-## stock box is used as the landing target rather than one specific card.
+## used onto that chain's "you own" badge in the chains table.
 func _animate_stock_bought(event: Dictionary) -> void:
 	var order: Dictionary = event.payload.order
 	if order.is_empty():
 		return
 	var chain: int = order.keys()[0]
 	var src := _find_buy_card_node(chain)
-	if src == null:
+	var dst: Control = _own_badges.get(chain)
+	if src == null or dst == null:
 		return
-	await _slide_visual(_theme.chain_name(chain), src.global_position, _stock_box.global_position, src.size)
+	await _slide_visual(_theme.chain_name(chain), src.global_position, dst.global_position, src.size)
 
 ## Color-fade over every cell the just-finished merger's survivor chain now
 ## occupies (queried off _merge_survivor, which _apply_event_ui's earlier
@@ -1047,7 +1105,7 @@ func _animated_stylebox(cellnode: BoardCell, from_color_override: Variant = null
 		sb.bg_color = existing.bg_color if existing else _theme.color_empty
 	sb.border_color = existing.border_color if existing else _theme.color_label
 	sb.set_border_width_all(existing.get_border_width(SIDE_LEFT) if existing else 1)
-	sb.set_corner_radius_all(4)
+	sb.set_corner_radius_all(existing.corner_radius_top_left if existing else 4)
 	cellnode.add_theme_stylebox_override("normal", sb)
 	cellnode.add_theme_stylebox_override("hover", sb)
 	cellnode.add_theme_stylebox_override("pressed", sb)
@@ -1096,7 +1154,7 @@ func _find_buy_card_node(chain: int) -> Control:
 	if not _action_box:
 		return null
 	for child in _action_box.get_children():
-		if child is HFlowContainer:
+		if child is GridContainer:
 			for card in child.get_children():
 				if card.has_meta("chain") and card.get_meta("chain") == chain:
 					return card
@@ -1106,23 +1164,42 @@ func _refresh_all() -> void:
 	if _dev_row:
 		_dev_row.visible = _dev_tools_visible()
 	_sync_theme_toggle_enabled()
+	# In a lobby there is no hand or table yet; on a phone, clear the way for
+	# the join code and Start button.
+	_hand_box.visible = state != null
+	_chains_box.visible = state != null
+	_price_box.visible = state != null or not _compact
 	if state == null:
+		for cellnode in _cells.values():
+			cellnode.refresh()
 		return   # joined a networked lobby; waiting for the host's GAME_STARTED
 	_update_playable_hints()
 	for cellnode in _cells.values():
 		cellnode.refresh()
+	_refresh_players()
 	_refresh_header()
 	_refresh_rack()
-	_refresh_stock()
 	_refresh_chains_table()
 	_rebuild_action_area()
+	_let_touch_scroll(_side)
+
+## Panels swallow touches by default, which would stop a finger drag that
+## starts on one from scrolling the column. Buttons and fields keep theirs.
+func _let_touch_scroll(node: Node) -> void:
+	for child in node.get_children():
+		if child is Panel or child is PanelContainer:
+			child.mouse_filter = Control.MOUSE_FILTER_PASS
+		_let_touch_scroll(child)
 
 ## Mark the current player's legal placement squares so the board can shade them.
 ## Temporarily-unplayable squares (e.g. would-be 8th chain) and permanently-dead
 ## squares (would merge two safe chains) are intentionally NOT marked.
 func _update_playable_hints() -> void:
+	if state.phase != Phase.PLACE_TILE or not state.players[state.current_player].rack.has(_selected_coord):
+		_selected_coord = Vector2i(-1, -1)
 	for cellnode in _cells.values():
 		cellnode.playable = false
+		cellnode.highlight = Vector2i(cellnode.col, cellnode.row) == _selected_coord
 	if state.phase != Phase.PLACE_TILE or not _is_my_turn():
 		return
 	for tile in state.players[state.current_player].rack:
@@ -1135,12 +1212,16 @@ func _refresh_header() -> void:
 	var p: GameState.PlayerState = state.players[_viewer_seat()]
 	_header_lbl.text = "%s   —   %s%d" % [p.pname, _theme.currency_symbol, p.cash]
 	_header_lbl.add_theme_color_override("font_color", _theme.color_label)
+	# Off-turn and while disposing, the action area already explains itself.
+	_phase_lbl.visible = (_is_my_turn() or state.phase == Phase.GAME_OVER) and _merge_mode != "dispose"
 	_phase_lbl.text = _phase_instruction()
 
 func _phase_instruction() -> String:
 	match state.phase:
 		Phase.PLACE_TILE:
-			return "Drag one of your tiles (yellow squares) onto its matching spot on the board."
+			if state.can_skip_placement(state.current_player):
+				return "None of your tiles can be placed right now."
+			return "Drag a tile to its yellow square, or tap it and then Place."
 		Phase.FOUND_CHAIN:
 			return "You founded a new chain — pick which %s it becomes." % _theme.term_corporation.to_lower()
 		Phase.RESOLVE_MERGER:
@@ -1148,7 +1229,7 @@ func _phase_instruction() -> String:
 				return "%s tie! The two largest chains are equal — choose which one survives." % _theme.term_merger
 			return "%s! Each %s of the defunct chain decides what to do with their %s." % [_theme.term_merger, _theme.term_stockholder.to_lower(), _theme.term_stock.to_lower()]
 		Phase.BUY_STOCK:
-			return "Optionally buy up to %d %s, then end your turn." % [AcqEnums.MAX_BUY_PER_TURN, _theme.term_stock.to_lower()]
+			return "Buy up to %d %s, then end your turn." % [AcqEnums.MAX_BUY_PER_TURN, _theme.term_stock.to_lower()]
 		Phase.GAME_OVER:
 			return "Game over — final standings below."
 	return ""
@@ -1197,99 +1278,93 @@ func _refresh_rack() -> void:
 			_rack_box.add_child(rt)
 			rt.setup(tile, _theme, self, false)
 
-func _refresh_stock() -> void:
-	_clear(_stock_box)
-	var p: GameState.PlayerState = state.players[_viewer_seat()]
-	var any := false
-	for ch in AcqEnums.CHAIN_COUNT:
-		if p.shares[ch] > 0:
-			var card := StockCard.new()
-			_stock_box.add_child(card)
-			card.setup(ch, p.shares[ch], state.current_price(ch), _theme)
-			any = true
-	if not any:
-		var l := Label.new()
-		l.text = "(no %s yet)" % _theme.term_stock.to_lower()
-		l.add_theme_color_override("font_color", _theme.color_lone_tile)
-		_stock_box.add_child(l)
 
+## All seven chains, always in the same place. Chains not on the board are
+## dimmed, but still show shares held from before they were absorbed.
 func _refresh_chains_table() -> void:
 	_clear(_chains_grid)
-	var active := state.available_active_chains()
-	if active.is_empty():
-		var l := Label.new()
-		l.text = "(none founded yet)"
-		l.add_theme_color_override("font_color", _theme.color_lone_tile)
-		_chains_grid.add_child(l)
-		# pad the row so the single label sits in column 0
-		for _i in 3:
-			_chains_grid.add_child(Control.new())
-		return
+	_own_badges.clear()
+	_chains_grid.add_theme_constant_override("h_separation", 8 if _compact else 12)
+	for title in [_theme.term_corporation, "Size", "Price",
+			"Bank" if _compact else "In bank", "Own" if _compact else "You own"]:
+		_chains_grid.add_child(_table_head(title))
 
-	# Header row.
-	_chains_grid.add_child(_table_head("Company"))
-	_chains_grid.add_child(_table_head("Size"))
-	_chains_grid.add_child(_table_head("Price"))
-	_chains_grid.add_child(_table_head("In Bank"))
+	var mine: PackedInt32Array = state.players[_viewer_seat()].shares
+	for ch in AcqEnums.CHAIN_COUNT:
+		var active := state.is_on_board(ch)
+		var name_cell := HBoxContainer.new()
+		name_cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_cell.add_child(_swatch(ch))
+		var name_lbl := _table_text(_theme.chain_name(ch))
+		if _compact:
+			name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_cell.add_child(name_lbl)
+		if state.is_safe(ch):
+			var safe := _table_text("SAFE")
+			safe.add_theme_font_size_override("font_size", 10)
+			safe.add_theme_color_override("font_color", UiStyle.muted(_theme))
+			name_cell.add_child(safe)
+		_chains_grid.add_child(name_cell)
 
-	for ch in active:
-		# Company name (+ SAFE tag).
-		var name_lbl := Label.new()
-		name_lbl.text = _theme.chain_name(ch) + ("  • SAFE" if state.is_safe(ch) else "")
-		name_lbl.add_theme_font_size_override("font_size", 12)
-		name_lbl.add_theme_color_override("font_color", _theme.chain_color(ch).lightened(0.25))
-		_chains_grid.add_child(name_lbl)
+		var size_lbl := _table_text(str(state.chain_size_of(ch)) if active else "–")
+		var price_lbl := _table_text(_money(state.current_price(ch)) if active else "–")
+		var bank_lbl := _table_text(str(state.bank_shares[ch]))
+		for l in [size_lbl, price_lbl, bank_lbl]:
+			_chains_grid.add_child(l)
+		var badge := _own_badge(ch, mine[ch])
+		_own_badges[ch] = badge
+		_chains_grid.add_child(badge)
+		if not active:
+			for node in [name_cell, size_lbl, price_lbl, bank_lbl]:
+				node.modulate.a = 0.45
 
-		# Size as a small tile icon + "x N".
-		var size_cell := HBoxContainer.new()
-		size_cell.add_theme_constant_override("separation", 4)
-		var icon := ColorRect.new()
-		icon.color = _theme.chain_color(ch)
-		icon.custom_minimum_size = Vector2(14, 14)
-		size_cell.add_child(icon)
-		var size_lbl := Label.new()
-		size_lbl.text = "x %d" % state.chain_size_of(ch)
-		size_lbl.add_theme_font_size_override("font_size", 12)
-		size_lbl.add_theme_color_override("font_color", _theme.color_label)
-		size_cell.add_child(size_lbl)
-		_chains_grid.add_child(size_cell)
-
-		# Price.
-		var price_lbl := Label.new()
-		price_lbl.text = "%s%d" % [_theme.currency_symbol, state.current_price(ch)]
-		price_lbl.add_theme_font_size_override("font_size", 12)
-		price_lbl.add_theme_color_override("font_color", _theme.color_label)
-		_chains_grid.add_child(price_lbl)
-
-		# Remaining bank stock, as a mini stock-card.
-		_chains_grid.add_child(_mini_stock_indicator(ch, state.bank_shares[ch]))
+func _table_text(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 13)
+	return l
 
 func _table_head(text: String) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", 12)
-	l.add_theme_color_override("font_color", _theme.color_lone_tile)
+	l.add_theme_color_override("font_color", UiStyle.muted(_theme))
 	return l
 
-func _mini_stock_indicator(chain: int, count: int) -> PanelContainer:
+## Shares the viewer holds, on a chip in the chain's colour (blank when none).
+func _own_badge(chain: int, count: int) -> PanelContainer:
 	var card := PanelContainer.new()
 	var col := _theme.chain_color(chain)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = col.darkened(0.55)
-	sb.border_color = col
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(4)
-	sb.set_content_margin_all(3)
+	var sb := UiStyle.box(col.darkened(0.55), col, 1, 4, 1)
+	if count == 0:
+		sb.bg_color = Color.TRANSPARENT
+		sb.border_color = Color.TRANSPARENT
 	card.add_theme_stylebox_override("panel", sb)
 	card.custom_minimum_size = Vector2(46, 22)
-	var l := Label.new()
-	l.text = "x %d" % count
-	l.add_theme_font_size_override("font_size", 12)
-	l.add_theme_color_override("font_color", _theme.color_label)
+	var l := _table_text(str(count) if count > 0 else "–")
 	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if count == 0:
+		l.add_theme_color_override("font_color", UiStyle.muted(_theme))
 	card.add_child(l)
 	return card
 
+func _refresh_players() -> void:
+	_clear(_players_box)
+	for i in state.players.size():
+		var chip := PanelContainer.new()
+		var is_current := i == state.current_player and state.phase != Phase.GAME_OVER
+		var bg := _theme.color_placed if is_current else UiStyle.panel_color(_theme)
+		chip.add_theme_stylebox_override("panel", UiStyle.box(bg, bg, 1, 10, 4))
+		var l := Label.new()
+		l.text = state.players[i].pname
+		if not session.hotseat_mode and i == session.local_player_index:
+			l.text += " (you)"
+		l.add_theme_font_size_override("font_size", 13)
+		l.add_theme_color_override("font_color",
+			UiStyle.text_on(bg, _theme) if is_current else UiStyle.muted(_theme))
+		chip.add_child(l)
+		_players_box.add_child(chip)
 
 # ===========================================================================
 #  Drag-and-drop bridge (called by RackTile / BoardCell)
@@ -1297,6 +1372,34 @@ func _mini_stock_indicator(chain: int, count: int) -> PanelContainer:
 
 func can_drag_tiles() -> bool:
 	return state != null and state.phase == Phase.PLACE_TILE and _is_my_turn() and not _animating
+
+## Tap alternative to dragging: picks a tile (from the hand or its yellow
+## square) and offers a Place button, so a mis-tap never commits a move.
+func select_tile(coord: Vector2i) -> void:
+	# Hiding a tile as it is lifted makes Godot release its button, which looks
+	# like a tap on the tile being dragged.
+	if _drag_coord.x >= 0:
+		return
+	if not can_drag_tiles() or not state.players[state.current_player].rack.has(coord):
+		return
+	var kind: int = state.classify_placement(coord.x, coord.y).kind
+	if kind == Kind.ILLEGAL_DEAD:
+		return
+	if kind == Kind.ILLEGAL_TEMP:
+		_msg("%s would start an eighth chain, so it has to wait." % AcqEnums.tile_label(coord.x, coord.y))
+		return
+	_selected_coord = Vector2i(-1, -1) if coord == _selected_coord else coord
+	_refresh_all()
+
+func _place_selected() -> void:
+	session.send_action(Action.make_place_tile(state.current_player, _selected_coord))
+
+func is_selected(coord: Vector2i) -> bool:
+	return coord == _selected_coord
+
+## Six tiles have to share one row, down to a 360-wide phone.
+func rack_tile_size() -> Vector2:
+	return Vector2(52, 48) if _compact else Vector2(60, 52)
 
 func begin_drag(coord: Vector2i) -> void:
 	_drag_coord = coord
@@ -1503,7 +1606,7 @@ func _build_waiting_label(active_text: String) -> void:
 	var active := Label.new()
 	active.text = active_text
 	active.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	active.add_theme_color_override("font_color", _theme.color_lone_tile)
+	active.add_theme_color_override("font_color", UiStyle.muted(_theme))
 	_action_box.add_child(active)
 
 ## "Player N" for whichever seat the local viewer is sitting in. Only called
@@ -1514,11 +1617,19 @@ func _my_seat_label() -> String:
 	return "Player %d" % (session.local_player_index + 1)
 
 func _build_place_actions() -> void:
-	var l := Label.new()
-	l.text = "Drag a yellow-highlighted tile onto the board to begin your turn."
-	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.add_theme_color_override("font_color", _theme.color_label)
-	_action_box.add_child(l)
+	if state.can_skip_placement(state.current_player):
+		_build_skip_actions()
+	elif _selected_coord.x >= 0:
+		var place := _bordered_button("Place %s" % AcqEnums.tile_label(_selected_coord.x, _selected_coord.y))
+		UiStyle.make_primary(place, _theme)
+		place.pressed.connect(_place_selected)
+		_action_box.add_child(place)
+
+func _build_skip_actions() -> void:
+	var skip := _bordered_button("Skip to Buying")
+	UiStyle.make_primary(skip, _theme)
+	skip.pressed.connect(func(): session.send_action(Action.make_skip_placement(state.current_player)))
+	_action_box.add_child(skip)
 
 func _build_found_actions() -> void:
 	var l := Label.new()
@@ -1549,6 +1660,7 @@ func _build_dispose_actions() -> void:
 	title.text = "%s — your %s stock (defunct)" % [state.players[player].pname, _theme.chain_name(defunct)]
 	title.add_theme_color_override("font_color", _theme.chain_color(defunct).lightened(0.3))
 	title.add_theme_font_size_override("font_size", 16)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_action_box.add_child(title)
 
 	# Reuse StockCard purely as an illustrative chain icon (count fixed to
@@ -1559,6 +1671,7 @@ func _build_dispose_actions() -> void:
 	diagram.add_theme_constant_override("separation", 10)
 	_action_box.add_child(diagram)
 	var from_card := StockCard.new()
+	from_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	diagram.add_child(from_card)
 	from_card.setup(defunct, 2, price, _theme)
 	var arrow := Label.new()
@@ -1568,6 +1681,7 @@ func _build_dispose_actions() -> void:
 	arrow.add_theme_color_override("font_color", _theme.color_label)
 	diagram.add_child(arrow)
 	var to_card := StockCard.new()
+	to_card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	diagram.add_child(to_card)
 	to_card.setup(survivor, 1, state.current_price(survivor), _theme)
 
@@ -1627,6 +1741,7 @@ func _build_dispose_actions() -> void:
 
 	var confirm := Button.new()
 	confirm.text = "Confirm"
+	UiStyle.make_primary(confirm, _theme)
 	confirm.pressed.connect(func():
 		SfxManager.play_button()
 		_on_dispose_confirm(defunct, player, int(sell.value), int(trade.value)))
@@ -1665,6 +1780,18 @@ func _build_dispose_tab(title: String, spinbox: SpinBox, caption: String, value_
 
 	if spinbox:
 		v.add_child(spinbox)
+		if _compact:
+			# The SpinBox arrows are too small for a finger.
+			spinbox.get_line_edit().add_theme_constant_override("minimum_character_width", 1)
+			var steps := HBoxContainer.new()
+			steps.alignment = BoxContainer.ALIGNMENT_CENTER
+			for step in [["−", -1], ["+", 1]]:
+				var b := Button.new()
+				b.text = step[0]
+				_make_stepper_button(b)
+				b.pressed.connect(func(): spinbox.value += step[1] * spinbox.step)
+				steps.add_child(b)
+			v.add_child(steps)
 	elif value_lbl:
 		value_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		v.add_child(value_lbl)
@@ -1675,7 +1802,7 @@ func _build_dispose_tab(title: String, spinbox: SpinBox, caption: String, value_
 		cap.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		cap.add_theme_font_size_override("font_size", 10)
-		cap.add_theme_color_override("font_color", _theme.color_lone_tile)
+		cap.add_theme_color_override("font_color", UiStyle.muted(_theme))
 		v.add_child(cap)
 
 	return {"panel": panel, "header": header, "style": sb}
@@ -1689,7 +1816,8 @@ func _build_buy_actions() -> void:
 		l.add_theme_color_override("font_color", _theme.color_label)
 		_action_box.add_child(l)
 	else:
-		var flow := HFlowContainer.new()
+		var flow := GridContainer.new()
+		flow.columns = 3 if _compact or _side_scroll.size.x < 500 else 4
 		flow.add_theme_constant_override("h_separation", 8)
 		flow.add_theme_constant_override("v_separation", 8)
 		_action_box.add_child(flow)
@@ -1703,6 +1831,7 @@ func _build_buy_actions() -> void:
 
 	# End-turn button: only mentions buying when something is queued.
 	var end := _bordered_button("Buy & End Turn" if total > 0 else "End Turn")
+	UiStyle.make_primary(end, _theme)
 	end.pressed.connect(func(): _commit_buy(false))
 	_action_box.add_child(end)
 
@@ -1731,49 +1860,61 @@ func _build_buy_card(chain: int, total: int) -> PanelContainer:
 	sb.set_corner_radius_all(6)
 	sb.set_content_margin_all(8)
 	card.add_theme_stylebox_override("panel", sb)
-	card.custom_minimum_size = Vector2(118, 0)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 2)
 	card.add_child(v)
 
+	var head := HBoxContainer.new()
+	v.add_child(head)
 	var name_lbl := Label.new()
 	name_lbl.text = _theme.chain_name(chain)
+	name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	name_lbl.add_theme_color_override("font_color", col.lightened(0.4))
-	name_lbl.add_theme_font_size_override("font_size", 14)
-	v.add_child(name_lbl)
-
+	name_lbl.add_theme_font_size_override("font_size", 12)
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	name_lbl.tooltip_text = _theme.chain_name(chain)
+	name_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+	head.add_child(name_lbl)
 	var price_lbl := Label.new()
-	price_lbl.text = "%s%d  (bank %d)" % [_theme.currency_symbol, price, state.bank_shares[chain]]
-	price_lbl.add_theme_color_override("font_color", _theme.color_label)
-	price_lbl.add_theme_font_size_override("font_size", 11)
-	v.add_child(price_lbl)
+	price_lbl.text = _money(price)
+	price_lbl.add_theme_font_size_override("font_size", 12)
+	head.add_child(price_lbl)
 
 	var stepper := HBoxContainer.new()
 	stepper.alignment = BoxContainer.ALIGNMENT_CENTER
-	stepper.add_theme_constant_override("separation", 8)
+	stepper.add_theme_constant_override("separation", 4 if _compact else 8)
 	var minus := Button.new()
 	minus.text = "−"
 	minus.disabled = not can_dec
-	minus.custom_minimum_size = Vector2(30, 28)
+	_make_stepper_button(minus)
 	minus.pressed.connect(SfxManager.play_stepper)
 	minus.pressed.connect(_set_buy.bind(chain, count - 1))
 	stepper.add_child(minus)
 	var count_lbl := Label.new()
 	count_lbl.text = str(count)
-	count_lbl.add_theme_font_size_override("font_size", 18)
+	count_lbl.add_theme_font_size_override("font_size", 16)
 	count_lbl.add_theme_color_override("font_color", _theme.color_label)
 	stepper.add_child(count_lbl)
 	var plus := Button.new()
 	plus.text = "+"
 	plus.disabled = not can_inc
-	plus.custom_minimum_size = Vector2(30, 28)
+	_make_stepper_button(plus)
 	plus.pressed.connect(SfxManager.play_stepper)
 	plus.pressed.connect(_set_buy.bind(chain, count + 1))
 	stepper.add_child(plus)
 	v.add_child(stepper)
 
 	return card
+
+## Small square +/− button; the default button padding is too wide here.
+func _make_stepper_button(b: Button) -> void:
+	b.custom_minimum_size = Vector2(36, 36) if _compact else Vector2(28, 26)
+	for style in ["normal", "hover", "pressed", "disabled"]:
+		var sb: StyleBoxFlat = _ui_root.theme.get_stylebox(style, "Button").duplicate()
+		sb.set_content_margin_all(0)
+		b.add_theme_stylebox_override(style, sb)
 
 func _build_gameover_actions() -> void:
 	for i in _final_scores.size():
@@ -1785,12 +1926,12 @@ func _build_gameover_actions() -> void:
 		l.add_theme_color_override("font_color", _theme.color_placed if i == 0 else _theme.color_label)
 		_action_box.add_child(l)
 	var again := _bordered_button("New Game")
+	UiStyle.make_primary(again, _theme)
 	again.pressed.connect(_start_new_game)
 	_action_box.add_child(again)
 	var menu_btn := _bordered_button("Main Menu")
 	menu_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://ui/menu/MainMenu.tscn"))
 	_action_box.add_child(menu_btn)
-
 
 # ===========================================================================
 #  Test tooling: generate a representative mid-game position
@@ -1976,24 +2117,10 @@ func _chain_button(chain: int, callback: Callable, suffix := "") -> Button:
 	b.pressed.connect(callback.bind(chain))
 	return b
 
-## A neutral button with a clear, visible border.
+## A neutral button; its look comes from UiStyle.make_theme().
 func _bordered_button(text: String) -> Button:
 	var b := Button.new()
 	b.text = text
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = _theme.color_empty
-	sb.border_color = _theme.color_label
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(5)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
-	sb.content_margin_top = 7
-	sb.content_margin_bottom = 7
-	b.add_theme_stylebox_override("normal", sb)
-	var sb_hover := sb.duplicate()
-	sb_hover.bg_color = _theme.color_hover
-	b.add_theme_stylebox_override("hover", sb_hover)
-	b.add_theme_color_override("font_color", _theme.color_label)
 	b.pressed.connect(SfxManager.play_button)
 	return b
 

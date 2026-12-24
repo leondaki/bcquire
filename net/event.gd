@@ -19,6 +19,7 @@ const MERGER_FINISHED := "merger_finished"
 const STOCK_BOUGHT := "stock_bought"
 const TURN_ENDED := "turn_ended"
 const TILE_REDRAWN := "tile_redrawn"
+const PLACEMENT_SKIPPED := "placement_skipped"
 const GAME_OVER := "game_over"
 const ACTION_REJECTED := "action_rejected"        # sent only to the offending peer, never broadcast
 const GAME_STATE_SYNC := "game_state_sync"        # sent only to one reconnecting peer, never broadcast
@@ -82,6 +83,9 @@ static func make_turn_ended(player: int) -> Dictionary:
 
 static func make_tile_redrawn(player: int, tile: Vector2i) -> Dictionary:
 	return {"type": TILE_REDRAWN, "payload": {"player": player, "tile": tile}}
+
+static func make_placement_skipped(player: int) -> Dictionary:
+	return {"type": PLACEMENT_SKIPPED, "payload": {"player": player}}
 
 static func make_game_over(final_scores: Array) -> Dictionary:
 	return {"type": GAME_OVER, "payload": {"final_scores": final_scores}}

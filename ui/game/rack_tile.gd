@@ -17,7 +17,9 @@ func setup(tile: Vector2i, theme_def: ThemeDef, controller, is_dead: bool) -> vo
 	_ctrl = controller
 	dead = is_dead
 	text = AcqEnums.tile_label(coord.x, coord.y)
-	custom_minimum_size = Vector2(60, 52)
+	custom_minimum_size = _ctrl.rack_tile_size()
+	size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	pressed.connect(func(): _ctrl.select_tile(coord))
 	focus_mode = Control.FOCUS_NONE
 	add_theme_font_size_override("font_size", 14)
 
@@ -34,9 +36,10 @@ func setup(tile: Vector2i, theme_def: ThemeDef, controller, is_dead: bool) -> vo
 func _box(bg: Color) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
 	s.bg_color = bg
-	s.border_color = _theme.color_label
-	s.set_border_width_all(1)
-	s.set_corner_radius_all(4)
+	var picked: bool = _ctrl.is_selected(coord)
+	s.border_color = _theme.color_placed if picked else bg.lightened(0.35)
+	s.set_border_width_all(3 if picked else 1)
+	s.set_corner_radius_all(UiStyle.RADIUS)
 	return s
 
 # --- drag source ------------------------------------------------------------

@@ -177,6 +177,8 @@ func _apply_event_to_state(event: Dictionary) -> void:
 		Event.TILE_REDRAWN:
 			state.remove_from_rack(p.player, p.tile)
 			state.draw_tile(p.player)
+		Event.PLACEMENT_SKIPPED:
+			state.phase = Phase.BUY_STOCK
 		Event.GAME_OVER:
 			state.compute_final_scores()
 			state.phase = Phase.GAME_OVER
@@ -202,6 +204,8 @@ func _validate_and_apply(action: Dictionary) -> Variant:
 			return _apply_buy_stock(action)
 		Action.REDRAW_TILE:
 			return _apply_redraw_tile(action)
+		Action.SKIP_PLACEMENT:
+			return _apply_skip_placement(action)
 	_last_reject_reason = "Unknown action type."
 	return null
 
@@ -353,3 +357,11 @@ func _apply_redraw_tile(action: Dictionary) -> Variant:
 	state.remove_from_rack(player, tile)
 	state.draw_tile(player)
 	return [Event.make_tile_redrawn(player, tile)]
+
+func _apply_skip_placement(action: Dictionary) -> Variant:
+	var player: int = action.player
+	if not state.can_skip_placement(player):
+		_last_reject_reason = "You can only skip when none of your tiles can be placed."
+		return null
+	state.phase = Phase.BUY_STOCK
+	return [Event.make_placement_skipped(player)]

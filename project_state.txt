@@ -1,5 +1,22 @@
 PROJECT STATE — Acquire Clone (Godot)
-Last updated: 2026-06-27 (audio system + merger color-fade animation fix)
+Last updated: 2026-12-24 (look and layout pass, phone support, skip placement)
+
+LATEST CHANGES (where older text below disagrees, this section wins):
+  - ui/ui_style.gd (UiStyle): the shared look of the menu and game screen, all
+    derived from ThemeDef. Also sets the UI scale on phones and in browsers.
+  - ui/game/game.gd builds each section once in _build_layout(); _arrange()
+    moves the sections for the window shape: wide, short (phone on its side)
+    or portrait. The board scales to fit (_fit_board()). The "Your Stock"
+    cards are now the "You own" column of the chains table, which always lists
+    all seven chains.
+  - Tiles can be placed by tapping a tile (or its yellow square) and then
+    Place, as well as by dragging.
+  - Skip placement: a player with no placeable tile gets "Skip to Buying"
+    (Action.SKIP_PLACEMENT / Event.PLACEMENT_SKIPPED) instead of being stuck.
+    If nobody can ever place again, the game may be ended
+    (GameState.is_deadlocked()); that is not in the printed rules.
+  - sim/check_layout.gd: checks eight window sizes in every phase and both
+    themes, plus tap-to-place and skip.
 
 ================================================================================
 1. MAIN GOALS

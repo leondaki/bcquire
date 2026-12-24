@@ -28,6 +28,8 @@ func _initialize() -> void:
 	test_end_game()
 	test_starting_draw_phase()
 	test_found_with_zero_bank_stock()
+	test_skip_placement()
+	test_deadlock_ends_game()
 
 	print("==== %d passed, %d failed ====" % [passed, failed])
 	quit(1 if failed > 0 else 0)
@@ -231,6 +233,7 @@ func test_end_game() -> void:
 	b.setup_blank(2)
 	b.chain_size[Chain.TOWER] = 11
 	b.chain_size[Chain.LUXOR] = 5
+	b.players[0].rack.append(Vector2i(0, 0))   # someone can still play
 	eq(b.can_end_game(), false, "an unsafe active chain blocks ending")
 
 	var c := GameState.new()
@@ -296,3 +299,51 @@ func test_found_with_zero_bank_stock() -> void:
 	eq(gs.players[0].shares[Chain.TOWER], 0, "no share to give — bank is empty")
 	eq(gs.bank_shares[Chain.TOWER], 0, "bank remains at zero")
 	eq(gs.players[0].cash, 6000 + StockMarket.price(Chain.TOWER, 2), "founder paid cash instead")
+
+## A blocked board: all seven chains active, plus a lone tile at (0, 8) whose
+## neighbour (1, 8) could only found an eighth chain.
+func _blocked_state() -> GameState:
+	var gs := GameState.new()
+	gs.setup_blank(2)
+	for ch in AcqEnums.CHAIN_COUNT:
+		gs.do_isolated(0, ch)
+		gs.chain_size[ch] = 2
+		gs.set_cell(0, ch, ch)
+	gs.do_isolated(4, 8)
+	return gs
+
+## With no placeable tile the player skips to buying, and their still-full
+## rack draws nothing at the end of the turn.
+func test_skip_placement() -> void:
+	var gs := _blocked_state()
+	var session := GameSession.new(LoopbackTransport.new(LoopbackHub.new(), true), true, 0)
+	session.state = gs
+	for _i in AcqEnums.RACK_SIZE:
+		gs.players[0].rack.append(Vector2i(5, 8))   # would found an eighth chain
+	gs.bag = [Vector2i(11, 0)]
+	eq(gs.can_skip_placement(0), true, "blocked rack can skip")
+	eq(gs.can_skip_placement(1), false, "only the current player can skip")
+	session.send_action(Action.make_skip_placement(0))
+	eq(gs.phase, AcqEnums.GamePhase.BUY_STOCK, "skip moves to buying")
+	session.send_action(Action.make_buy_stock(0, {}, false))
+	eq(gs.players[0].rack.size(), AcqEnums.RACK_SIZE, "a full rack draws nothing")
+	eq(gs.bag.size(), 1, "bag untouched after a skip")
+	eq(gs.current_player, 1, "turn passes on")
+
+	# Player 1 can play, so skipping is refused.
+	gs.players[1].rack = [Vector2i(11, 8)] as Array[Vector2i]
+	session.send_action(Action.make_skip_placement(1))
+	eq(gs.phase, AcqEnums.GamePhase.PLACE_TILE, "cannot skip with a playable tile")
+
+	# An empty rack late in the game can skip too.
+	gs.players[1].rack.clear()
+	eq(gs.can_skip_placement(1), true, "empty rack can skip")
+
+func test_deadlock_ends_game() -> void:
+	var gs := _blocked_state()
+	gs.bag = [Vector2i(11, 0)]
+	eq(gs.can_end_game(), false, "players with room to draw are not deadlocked")
+	gs.bag.clear()
+	eq(gs.can_end_game(), true, "no tiles left anywhere lets a player end the game")
+	gs.players[1].rack.append(Vector2i(11, 8))
+	eq(gs.can_end_game(), false, "a playable tile keeps the game going")
